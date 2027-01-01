@@ -15,14 +15,54 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build APK
+      - name: Setup SDK, Templates, Keystore & Editor Settings
         run: |
-          mkdir -p ~/.android build
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          mkdir -p "$HOME/.config/godot" "$HOME/.local/share/godot/export_templates" "$HOME/.android" build
+
+          # Copy export templates from /root
+          if [ -d "/root/.local/share/godot/export_templates" ]; then
+            cp -r /root/.local/share/godot/export_templates/* "$HOME/.local/share/godot/export_templates/" 2>/dev/null || true
           fi
-          godot --headless --import
-          godot --headless --export-debug "Android" build/Taleen.apk
+
+          # Detect Android SDK
+          SDK=""
+          for d in /opt/android-sdk /usr/local/lib/android/sdk /root/android-sdk /root/Android/Sdk; do
+            if [ -d "$d" ]; then SDK="$d"; break; fi
+          done
+          if [ -z "$SDK" ] && [ -n "$ANDROID_HOME" ]; then SDK="$ANDROID_HOME"; fi
+          if [ -z "$SDK" ] && [ -n "$ANDROID_SDK_ROOT" ]; then SDK="$ANDROID_SDK_ROOT"; fi
+          echo "SDK=$SDK"
+
+          # Detect Java
+          JAVA_PATH=""
+          if [ -n "$JAVA_HOME" ] && [ -d "$JAVA_HOME" ]; then
+            JAVA_PATH="$JAVA_HOME"
+          else
+            JAVAC_BIN=$(which javac || true)
+            if [ -n "$JAVAC_BIN" ]; then
+              JAVA_PATH=$(dirname $(dirname $(readlink -f "$JAVAC_BIN")))
+            fi
+          fi
+          if [ -z "$JAVA_PATH" ]; then JAVA_PATH="/usr/lib/jvm/java-17-openjdk-amd64"; fi
+          echo "JAVA_PATH=$JAVA_PATH"
+
+          # Create debug keystore
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkey -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          fi
+
+          # Write Godot Editor Settings
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\nexport/android/debug_keystore = "%s/.android/debug.keystore"\nexport/android/debug_keystore_user = "androiddebugkey"\nexport/android/debug_keystore_pass = "android"\nexport/android/adb = "%s/platform-tools/adb"\n' "$SDK" "$JAVA_PATH" "$HOME" "$SDK" > "$HOME/.config/godot/editor_settings-4.tres"
+          cp "$HOME/.config/godot/editor_settings-4.tres" "$HOME/.config/godot/editor_settings-4.3.tres"
+
+          # Start ADB server
+          "$SDK/platform-tools/adb" start-server || true
+
+      - name: Export APK
+        run: |
+          godot --headless --path . --import || true
+          godot --headless --path . --editor --quit || true
+          godot --headless --path . --export-debug "Android" build/Taleen.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
